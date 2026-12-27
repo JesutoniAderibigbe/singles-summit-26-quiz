@@ -1,0 +1,239 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// - Collection questionSets (ID: summit26-default-{uid}) -> ownerId: string (1..128, immutable), title: string (1..140), subtitle: string (<=220), speaker: string (1..100), questions: list (1..15), createdAt: timestamp (immutable), updatedAt: timestamp
+// - Collection games (ID: 6-digit {gamePin}) -> pin: string (6 digits, immutable), ownerId: string (1..128, immutable), title: string (1..140), questionSetId: string (1..128, immutable), phase: enum('lobby'|'question'|'reveal'|'leaderboard'|'podium'), questionIndex: int (-1..14), totalQuestions: int (1..15), currentQuestion: null|map (strict keys/bounds, answer hidden during 'question'), questionStartedAt: number (>=0), questionEndsAt: number (>=0), playerCount: number (0..5000), leaderboard: list (<=10), createdAt: timestamp (immutable), updatedAt: timestamp
+// - Collection players (ID: {gamePin}_{uid}) -> gamePin: string (6 digits, immutable), ownerId: string (1..128, immutable), hostId: string (1..128, immutable), nickname: string (1..24), avatar: string (1..16), score: number (0..100000), streak: number (0..50), correctCount: number (0..50), lastDelta: number (0..2000), lastCorrect: bool, rank: number (0..5000), kicked: bool, joinedAt: timestamp (immutable)
+// - Collection answers (ID: {gamePin}_q{questionIndex}_{uid}) -> gamePin: string (6 digits), questionIndex: int (0..14), ownerId: string (1..128), hostId: string (1..128), choice: int (0..3), createdAt: timestamp (request.time)
+//
+// Access Matrix:
+// - questionSets -> get: caller's own deterministic summit26-default-{uid} or owner; list/delete: owner; create: owner bound to summit26-default-{uid}; update: owner
+// - games -> get: any signed-in user with 6-digit PIN; list/create/update/delete: host owner only
+// - players -> get: caller's own {pin}_{uid} or player owner/host; list: player owner or host; create: signed-in player with {gamePin}_{uid} ID, zeroed initial stats, verified hostId; update: host (scoring/kicked) or non-kicked player (nickname/avatar); delete: host only
+// - answers -> get/list: player owner or host; create: active non-kicked joined player matching current game.questionIndex while game.phase == 'question' with request.time; update: denied; delete: host only
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidPin(pin) {
+      return pin is string && pin.matches('^[0-9]{6}$');
+    }
+
+    function isValidOptionText(opt) {
+      return opt is string && opt.size() >= 1 && opt.size() <= 160;
+    }
+
+    function isValidCurrentQuestion(q, phase) {
+      return q == null
+        || (
+          q is map
+          && q.keys().hasAll(['cat', 'prompt', 'emoji', 'options', 'time'])
+          && q.keys().hasOnly(['cat', 'prompt', 'emoji', 'options', 'time', 'answer', 'fact', 'optionCounts'])
+          && q.cat is string && q.cat.size() >= 1 && q.cat.size() <= 40
+          && q.prompt is string && q.prompt.size() >= 1 && q.prompt.size() <= 240
+          && q.emoji is string && q.emoji.size() <= 32
+          && q.options is list && q.options.size() == 4
+          && isValidOptionText(q.options[0])
+          && isValidOptionText(q.options[1])
+          && isValidOptionText(q.options[2])
+          && isValidOptionText(q.options[3])
+          && q.time is number && q.time >= 5 && q.time <= 60
+          && (phase != 'question' || !('answer' in q))
+          && (!('answer' in q) || q.answer in [0, 1, 2, 3])
+          && (!('fact' in q) || (q.fact is string && q.fact.size() <= 300))
+          && (!('optionCounts' in q) || (q.optionCounts is list && q.optionCounts.size() == 4))
+        );
+    }
+
+    function isValidQuestionSet(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'subtitle', 'speaker', 'questions', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'subtitle', 'speaker', 'questions', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.subtitle is string && data.subtitle.size() <= 220
+        && data.speaker is string && data.speaker.size() >= 1 && data.speaker.size() <= 100
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 15
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGame(data) {
+      return data.keys().hasAll([
+          'pin', 'ownerId', 'title', 'questionSetId', 'phase',
+          'questionIndex', 'totalQuestions', 'currentQuestion',
+          'questionStartedAt', 'questionEndsAt', 'playerCount',
+          'leaderboard', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'pin', 'ownerId', 'title', 'questionSetId', 'phase',
+          'questionIndex', 'totalQuestions', 'currentQuestion',
+          'questionStartedAt', 'questionEndsAt', 'playerCount',
+          'leaderboard', 'createdAt', 'updatedAt'
+        ])
+        && isValidPin(data.pin)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.questionSetId is string && data.questionSetId.size() >= 1 && data.questionSetId.size() <= 128
+        && data.phase in ['lobby', 'question', 'reveal', 'leaderboard', 'podium']
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 15
+        && data.questionIndex is int && data.questionIndex >= -1 && data.questionIndex < data.totalQuestions
+        && (!(data.phase in ['question', 'reveal']) || data.currentQuestion != null)
+        && isValidCurrentQuestion(data.currentQuestion, data.phase)
+        && data.questionStartedAt is number && data.questionStartedAt >= 0
+        && data.questionEndsAt is number && data.questionEndsAt >= data.questionStartedAt
+        && data.playerCount is number && data.playerCount >= 0 && data.playerCount <= 5000
+        && data.leaderboard is list && data.leaderboard.size() <= 10
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayer(data) {
+      return data.keys().hasAll([
+          'gamePin', 'ownerId', 'hostId', 'nickname', 'avatar',
+          'score', 'streak', 'correctCount', 'lastDelta',
+          'lastCorrect', 'rank', 'kicked', 'joinedAt'
+        ])
+        && data.keys().hasOnly([
+          'gamePin', 'ownerId', 'hostId', 'nickname', 'avatar',
+          'score', 'streak', 'correctCount', 'lastDelta',
+          'lastCorrect', 'rank', 'kicked', 'joinedAt'
+        ])
+        && isValidPin(data.gamePin)
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128
+        && data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 24
+        && data.avatar is string && data.avatar.size() >= 1 && data.avatar.size() <= 16
+        && data.score is number && data.score >= 0 && data.score <= 100000
+        && data.streak is number && data.streak >= 0 && data.streak <= 50
+        && data.correctCount is number && data.correctCount >= 0 && data.correctCount <= 50
+        && data.lastDelta is number && data.lastDelta >= 0 && data.lastDelta <= 2000
+        && data.lastCorrect is bool
+        && data.rank is number && data.rank >= 0 && data.rank <= 5000
+        && data.kicked is bool
+        && data.joinedAt is timestamp;
+    }
+
+    function isValidAnswer(data) {
+      return data.keys().hasAll(['gamePin', 'questionIndex', 'ownerId', 'hostId', 'choice', 'createdAt'])
+        && data.keys().hasOnly(['gamePin', 'questionIndex', 'ownerId', 'hostId', 'choice', 'createdAt'])
+        && isValidPin(data.gamePin)
+        && data.questionIndex is int && data.questionIndex >= 0 && data.questionIndex <= 14
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128
+        && data.choice in [0, 1, 2, 3]
+        && data.createdAt is timestamp;
+    }
+
+    match /questionSets/{setId} {
+      allow get: if isAuthenticated()
+        && (
+          setId == 'summit26-default-' + request.auth.uid
+          || (resource != null && resource.data.ownerId == request.auth.uid)
+        );
+      allow list, delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && setId == 'summit26-default-' + request.auth.uid
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidQuestionSet(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && isValidQuestionSet(request.resource.data);
+    }
+
+    match /games/{gamePin} {
+      allow get: if isAuthenticated() && isValidPin(gamePin);
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidPin(gamePin)
+        && request.resource.data.pin == gamePin
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.questionSetId == 'summit26-default-' + request.auth.uid
+        && request.resource.data.phase in ['lobby', 'question']
+        && request.resource.data.leaderboard.size() == 0
+        && isValidGame(request.resource.data);
+      allow update: if isAuthenticated()
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['pin', 'ownerId', 'questionSetId', 'createdAt'])
+        && isValidGame(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /players/{playerDocId} {
+      allow get: if isAuthenticated()
+        && (
+          (
+            playerDocId.size() > 7
+            && isValidPin(playerDocId[0:6])
+            && playerDocId == playerDocId[0:6] + '_' + request.auth.uid
+          )
+          || (
+            resource != null
+            && (resource.data.ownerId == request.auth.uid || resource.data.hostId == request.auth.uid)
+          )
+        );
+      allow list: if isAuthenticated()
+        && (resource.data.ownerId == request.auth.uid || resource.data.hostId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidPlayer(request.resource.data)
+        && playerDocId == request.resource.data.gamePin + '_' + request.auth.uid
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.score == 0
+        && request.resource.data.streak == 0
+        && request.resource.data.correctCount == 0
+        && request.resource.data.lastDelta == 0
+        && request.resource.data.lastCorrect == false
+        && request.resource.data.kicked == false
+        && (request.resource.data.rank == 0 || (request.resource.data.rank == 1 && request.resource.data.hostId == request.auth.uid))
+        && exists(/databases/$(database)/documents/games/$(request.resource.data.gamePin))
+        && get(/databases/$(database)/documents/games/$(request.resource.data.gamePin)).data.phase != 'podium'
+        && request.resource.data.hostId == get(/databases/$(database)/documents/games/$(request.resource.data.gamePin)).data.ownerId;
+      allow update: if isAuthenticated()
+        && isValidPlayer(request.resource.data)
+        && areImmutableFieldsUnchanged(['gamePin', 'ownerId', 'hostId', 'joinedAt'])
+        && (
+          (
+            resource.data.hostId == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'score', 'streak', 'correctCount', 'lastDelta', 'lastCorrect', 'rank', 'kicked'
+            ])
+          )
+          || (
+            resource.data.ownerId == request.auth.uid
+            && resource.data.kicked == false
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['nickname', 'avatar'])
+          )
+        );
+      allow delete: if isAuthenticated() && resource.data.hostId == request.auth.uid;
+    }
+
+    match /answers/{answerDocId} {
+      allow get, list: if isAuthenticated()
+        && (resource.data.ownerId == request.auth.uid || resource.data.hostId == request.auth.uid);
+      allow create: if isAuthenticated()
+        && isValidAnswer(request.resource.data)
+        && answerDocId == request.resource.data.gamePin + '_q' + string(request.resource.data.questionIndex) + '_' + request.auth.uid
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/games/$(request.resource.data.gamePin))
+        && exists(/databases/$(database)/documents/players/$(request.resource.data.gamePin + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/players/$(request.resource.data.gamePin + '_' + request.auth.uid)).data.kicked == false
+        && request.resource.data.hostId == get(/databases/$(database)/documents/games/$(request.resource.data.gamePin)).data.ownerId
+        && get(/databases/$(database)/documents/games/$(request.resource.data.gamePin)).data.phase == 'question'
+        && get(/databases/$(database)/documents/games/$(request.resource.data.gamePin)).data.questionIndex == request.resource.data.questionIndex;
+      allow update: if false;
+      allow delete: if isAuthenticated() && resource.data.hostId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

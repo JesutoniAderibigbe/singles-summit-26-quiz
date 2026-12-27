@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "seismic-discipline-5tpdm",
+    "production": "seismic-discipline-5tpdm"
+  }
+}

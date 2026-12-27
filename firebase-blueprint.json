@@ -1,0 +1,270 @@
+{
+  "entities": {
+    "QuestionSet": {
+      "title": "Question Set",
+      "description": "Host-owned curated trivia question pack for Single's Summit 26.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the host who owns this question set.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the quiz pack.",
+          "maxLength": 140
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Subtitle or session topic.",
+          "maxLength": 220
+        },
+        "speaker": {
+          "type": "string",
+          "description": "Featured speaker name.",
+          "maxLength": 100
+        },
+        "questions": {
+          "type": "array",
+          "description": "Ordered list of multiple-choice questions (1 to 15 items).",
+          "maxItems": 15
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "subtitle", "speaker", "questions", "createdAt", "updatedAt"]
+    },
+    "Game": {
+      "title": "Live Quiz Game",
+      "description": "A live Kahoot-style room keyed by its 6-digit PIN.",
+      "type": "object",
+      "properties": {
+        "pin": {
+          "type": "string",
+          "description": "6-digit numeric room PIN matching the document ID.",
+          "pattern": "^[0-9]{6}$",
+          "maxLength": 6
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the host controlling this game.",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "description": "Display title of the active session.",
+          "maxLength": 140
+        },
+        "questionSetId": {
+          "type": "string",
+          "description": "ID of the host's QuestionSet used for this game.",
+          "maxLength": 128
+        },
+        "phase": {
+          "type": "string",
+          "description": "Current game state: lobby, question, reveal, leaderboard, or podium.",
+          "enum": ["lobby", "question", "reveal", "leaderboard", "podium"]
+        },
+        "questionIndex": {
+          "type": "integer",
+          "description": "Current 0-based question index (-1 while in lobby)."
+        },
+        "totalQuestions": {
+          "type": "integer",
+          "description": "Total number of questions in this game."
+        },
+        "currentQuestion": {
+          "type": "object",
+          "description": "Active question payload (answer and fact included only during reveal)."
+        },
+        "questionStartedAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the active question opened."
+        },
+        "questionEndsAt": {
+          "type": "integer",
+          "description": "Epoch milliseconds when the active question timer closes."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Current count of active non-kicked players."
+        },
+        "leaderboard": {
+          "type": "array",
+          "description": "Top 10 player leaderboard entries updated after each round.",
+          "maxItems": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last state transition timestamp."
+        }
+      },
+      "required": [
+        "pin",
+        "ownerId",
+        "title",
+        "questionSetId",
+        "phase",
+        "questionIndex",
+        "totalQuestions",
+        "questionStartedAt",
+        "questionEndsAt",
+        "playerCount",
+        "leaderboard",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Player": {
+      "title": "Game Player",
+      "description": "An attendee's seat and score record in a specific live game, keyed by {gamePin}_{uid}.",
+      "type": "object",
+      "properties": {
+        "gamePin": {
+          "type": "string",
+          "description": "6-digit PIN of the joined game.",
+          "pattern": "^[0-9]{6}$",
+          "maxLength": 6
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player.",
+          "maxLength": 128
+        },
+        "hostId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the game host.",
+          "maxLength": 128
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Player display name shown on the lobby and leaderboard.",
+          "maxLength": 24
+        },
+        "avatar": {
+          "type": "string",
+          "description": "Emoji avatar selected by the player.",
+          "maxLength": 16
+        },
+        "score": {
+          "type": "integer",
+          "description": "Cumulative score computed by the host."
+        },
+        "streak": {
+          "type": "integer",
+          "description": "Current consecutive correct answer streak."
+        },
+        "correctCount": {
+          "type": "integer",
+          "description": "Total correct answers in this game."
+        },
+        "lastDelta": {
+          "type": "integer",
+          "description": "Points earned on the most recent question."
+        },
+        "lastCorrect": {
+          "type": "boolean",
+          "description": "Whether the player answered the most recent question correctly."
+        },
+        "rank": {
+          "type": "integer",
+          "description": "Current 1-based leaderboard rank (0 before first reveal)."
+        },
+        "kicked": {
+          "type": "boolean",
+          "description": "True if removed from the lobby by the host."
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the player joined."
+        }
+      },
+      "required": [
+        "gamePin",
+        "ownerId",
+        "hostId",
+        "nickname",
+        "avatar",
+        "score",
+        "streak",
+        "correctCount",
+        "lastDelta",
+        "lastCorrect",
+        "rank",
+        "kicked",
+        "joinedAt"
+      ]
+    },
+    "Answer": {
+      "title": "Player Answer",
+      "description": "Immutable player submission for a single question, keyed by {gamePin}_q{questionIndex}_{uid}.",
+      "type": "object",
+      "properties": {
+        "gamePin": {
+          "type": "string",
+          "description": "6-digit PIN of the active game.",
+          "pattern": "^[0-9]{6}$",
+          "maxLength": 6
+        },
+        "questionIndex": {
+          "type": "integer",
+          "description": "0-based index of the answered question."
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the answering player.",
+          "maxLength": 128
+        },
+        "hostId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the game host.",
+          "maxLength": 128
+        },
+        "choice": {
+          "type": "integer",
+          "description": "Selected 0-based option index (0 to 3)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp used for fair speed scoring."
+        }
+      },
+      "required": ["gamePin", "questionIndex", "ownerId", "hostId", "choice", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/questionSets/{setId}": {
+      "schema": "QuestionSet",
+      "description": "Host-owned question sets for Single's Summit 26 quiz sessions."
+    },
+    "/games/{gamePin}": {
+      "schema": "Game",
+      "description": "Live Kahoot-style game rooms indexed by 6-digit PIN."
+    },
+    "/players/{playerDocId}": {
+      "schema": "Player",
+      "description": "Per-game attendee seats and host-computed scores."
+    },
+    "/answers/{answerDocId}": {
+      "schema": "Answer",
+      "description": "Immutable per-round attendee answers with server timestamps."
+    }
+  }
+}
