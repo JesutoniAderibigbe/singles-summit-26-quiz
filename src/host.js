@@ -33,6 +33,8 @@ import { sound } from './sound.js';
 import {
   escapeHtml,
   formatPin,
+  formatResponseTime,
+  formatTotalTime,
   generatePin,
   renderAuthFallbackBanner,
   renderFlyerFooter,
@@ -64,6 +66,7 @@ const state = {
   qrDataUrl: '',
   players: [],
   roundAnswers: [],
+  playerTimings: {},
   scoredQuestionIndex: -1,
   lastTickSec: null,
   autoEnding: false,
@@ -72,6 +75,33 @@ const state = {
   editorOpen: false,
   draftQuestions: []
 };
+
+function loadSavedTimings(pin, leaderboard = []) {
+  const map = {};
+  try {
+    const raw = sessionStorage.getItem(`summit26_timings_${pin}`);
+    if (raw) Object.assign(map, JSON.parse(raw));
+  } catch {
+    // Ignore storage read errors
+  }
+  (leaderboard || []).forEach((entry) => {
+    if (entry?.uid && !map[entry.uid]) {
+      map[entry.uid] = {
+        lastResponseMs: entry.lastResponseMs ?? null,
+        totalResponseMs: entry.totalResponseMs || 0
+      };
+    }
+  });
+  return map;
+}
+
+function saveTimings(pin, timings) {
+  try {
+    sessionStorage.setItem(`summit26_timings_${pin}`, JSON.stringify(timings));
+  } catch {
+    // Ignore storage write errors
+  }
+}
 
 let unsubPlayers = null;
 let unsubAnswers = null;
@@ -262,6 +292,8 @@ async function createNewLiveGame() {
     state.game = gamePayload;
     state.players = [];
     state.roundAnswers = [];
+    state.playerTimings = {};
+    saveTimings(pin, {});
     state.scoredQuestionIndex = -1;
     await generateQr(pin);
     attachHostListeners(user.uid, pin);
@@ -296,6 +328,7 @@ async function resumeGame(pin) {
     const g = snap.data();
     state.gamePin = pin;
     state.game = g;
+    state.playerTimings = loadSavedTimings(pin, g.leaderboard);
     state.scoredQuestionIndex = g.phase === 'reveal' || g.phase === 'leaderboard' ? g.questionIndex : -1;
     await generateQr(pin);
     attachHostListeners(state.user.uid, pin);
@@ -481,13 +514,21 @@ async function endQuestionAndReveal() {
 
   const isPoll = q.cat === 'Room Poll';
 
-  // Compute updated scores for every active player
+  // Compute updated scores and answer speeds for every active player
+  const nextTimings = { ...(state.playerTimings || {}) };
   const scoredPlayers = state.players.map((p) => {
     const ans = answerByUid.get(p.ownerId);
     const isCorrect = isPoll ? Boolean(ans) : Boolean(ans && ans.choice === q.answer);
+    const prevTiming = nextTimings[p.ownerId] || { lastResponseMs: null, totalResponseMs: 0 };
+    const ansMs = ans ? (ans.createdAt?.toMillis?.() || Date.now()) : null;
+    const elapsed = ans
+      ? Math.max(50, Math.min(durationMs, ansMs - state.game.questionStartedAt))
+      : null;
+
     let delta = 0;
     let newStreak = 0;
     let newCorrectCount = p.correctCount || 0;
+    let totalResponseMs = prevTiming.totalResponseMs || 0;
 
     if (isCorrect) {
       if (isPoll) {
@@ -495,16 +536,22 @@ async function endQuestionAndReveal() {
         delta = 500;
         newCorrectCount += 1;
       } else {
-        const ansMs = ans.createdAt?.toMillis?.() || Date.now();
-        const elapsed = Math.max(0, Math.min(durationMs, ansMs - state.game.questionStartedAt));
-        const speedRatio = 1 - elapsed / durationMs;
+        const speedRatio = 1 - (elapsed || 0) / durationMs;
         const base = Math.round(500 + 500 * speedRatio);
         newStreak = (p.streak || 0) + 1;
         const streakBonus = Math.min(newStreak - 1, 5) * 100;
         delta = base + streakBonus;
         newCorrectCount += 1;
       }
+      if (elapsed !== null) {
+        totalResponseMs += elapsed;
+      }
     }
+
+    nextTimings[p.ownerId] = {
+      lastResponseMs: elapsed,
+      totalResponseMs
+    };
 
     return {
       ...p,
@@ -512,11 +559,23 @@ async function endQuestionAndReveal() {
       streak: newStreak,
       correctCount: newCorrectCount,
       lastDelta: delta,
-      lastCorrect: isCorrect
+      lastCorrect: isCorrect,
+      lastResponseMs: elapsed,
+      totalResponseMs
     };
   });
 
-  scoredPlayers.sort((a, b) => b.score - a.score || b.correctCount - a.correctCount);
+  state.playerTimings = nextTimings;
+  saveTimings(state.gamePin, nextTimings);
+
+  scoredPlayers.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.correctCount - a.correctCount ||
+      (a.totalResponseMs > 0 ? a.totalResponseMs : Number.MAX_SAFE_INTEGER) -
+        (b.totalResponseMs > 0 ? b.totalResponseMs : Number.MAX_SAFE_INTEGER) ||
+      (a.lastResponseMs ?? Number.MAX_SAFE_INTEGER) - (b.lastResponseMs ?? Number.MAX_SAFE_INTEGER)
+  );
   scoredPlayers.forEach((p, idx) => {
     p.rank = idx + 1;
   });
@@ -527,7 +586,9 @@ async function endQuestionAndReveal() {
     avatar: p.avatar,
     score: p.score,
     streak: p.streak,
-    lastDelta: p.lastDelta
+    lastDelta: p.lastDelta,
+    lastResponseMs: p.lastResponseMs,
+    totalResponseMs: p.totalResponseMs
   }));
 
   // Commit player scores in batches of 400
@@ -1013,27 +1074,33 @@ function renderHostGameStage() {
       </div>
     `;
   } else if (g.phase === 'leaderboard') {
-    const rows = (g.leaderboard || []).slice(0, 7).map((entry, idx) => `
+    const rows = (g.leaderboard || []).slice(0, 7).map((entry, idx) => {
+      const roundSpeed = formatResponseTime(entry.lastResponseMs);
+      const totalSpeed = formatTotalTime(entry.totalResponseMs);
+      return `
       <div class="lb-row ${idx < 3 ? `rank-${idx + 1}` : ''}" style="animation-delay:${idx * 0.06}s;">
         <div class="lb-rank">${idx + 1}</div>
         <div class="lb-name">
           <span>${escapeHtml(entry.avatar)}</span>
           <span>${escapeHtml(entry.nickname)}</span>
+          ${roundSpeed ? `<span class="time-chip">⏱ ${roundSpeed}</span>` : ''}
           ${entry.streak >= 2 ? `<span class="streak-chip">🔥 ${entry.streak} streak</span>` : ''}
         </div>
         <div class="lb-score">
           <div>${entry.score.toLocaleString()}</div>
           ${entry.lastDelta > 0 ? `<div class="lb-delta">+${entry.lastDelta}</div>` : ''}
+          ${totalSpeed && g.questionIndex > 0 ? `<div class="lb-time-sub">${totalSpeed} total</div>` : ''}
         </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     stageHtml = `
       <h2 style="font-family:var(--font-display);font-size:clamp(1.8rem,4vw,2.6rem);margin:0 0 4px;text-align:center;">
         🏆 Leaderboard
       </h2>
       <p style="margin:0 0 12px;color:var(--gold);font-weight:700;">
-        After Question ${g.questionIndex + 1} of ${g.totalQuestions}
+        After Question ${g.questionIndex + 1} of ${g.totalQuestions} · Ties broken by fastest answer time
       </p>
       <div class="leaderboard-list">
         ${rows || '<div class="panel-card" style="text-align:center;">No scores recorded yet.</div>'}
@@ -1051,17 +1118,21 @@ function renderHostGameStage() {
     const second = lb[1];
     const third = lb[2];
 
-    const col = (entry, place, cls, medal) =>
-      entry
-        ? `
-          <div class="podium-col ${cls}">
-            <div class="podium-avatar">${escapeHtml(entry.avatar)}</div>
-            <div class="podium-name">${escapeHtml(entry.nickname)}</div>
-            <div class="podium-pts">${entry.score.toLocaleString()} pts</div>
-            <div class="podium-block">${medal}</div>
-          </div>
-        `
-        : `<div class="podium-col ${cls}"><div class="podium-block" style="opacity:0.35;">${place}</div></div>`;
+    const col = (entry, place, cls, medal) => {
+      if (!entry) {
+        return `<div class="podium-col ${cls}"><div class="podium-block" style="opacity:0.35;">${place}</div></div>`;
+      }
+      const totalSpeed = formatTotalTime(entry.totalResponseMs);
+      return `
+        <div class="podium-col ${cls}">
+          <div class="podium-avatar">${escapeHtml(entry.avatar)}</div>
+          <div class="podium-name">${escapeHtml(entry.nickname)}</div>
+          <div class="podium-pts">${entry.score.toLocaleString()} pts</div>
+          ${totalSpeed ? `<div class="podium-time">⏱ ${totalSpeed} total</div>` : ''}
+          <div class="podium-block">${medal}</div>
+        </div>
+      `;
+    };
 
     stageHtml = `
       <h2 style="font-family:var(--font-display);font-size:clamp(2rem,4.5vw,3rem);margin:0;text-align:center;">

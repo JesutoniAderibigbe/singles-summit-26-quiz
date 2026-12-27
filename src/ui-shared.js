@@ -19,6 +19,16 @@ export function generatePin() {
   return String(num);
 }
 
+export function formatResponseTime(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
+export function formatTotalTime(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
 export function renderTopBar({
   user,
   isHost = false,

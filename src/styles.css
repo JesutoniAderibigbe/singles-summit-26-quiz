@@ -1214,12 +1214,14 @@ button {
 
 .lb-name {
   flex: 1;
+  min-width: 0;
   font-family: var(--font-display);
   font-weight: 900;
-  font-size: 1.15rem;
+  font-size: 1.12rem;
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 5px 9px;
 }
 
 .streak-chip {
@@ -1244,6 +1246,7 @@ button {
   font-size: 1.25rem;
   text-align: right;
   color: var(--crimson-card);
+  flex-shrink: 0;
 }
 
 .lb-row.rank-1 .lb-score {
@@ -1254,6 +1257,36 @@ button {
   font-family: var(--font-mono);
   font-size: 0.76rem;
   font-weight: 800;
+  opacity: 0.82;
+}
+
+.time-chip {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--gold);
+  border: 1.5px solid var(--ink);
+  white-space: nowrap;
+}
+
+.lb-row.rank-1 .time-chip {
+  background: var(--ink);
+  color: var(--gold);
+}
+
+.lb-time-sub {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: var(--footer-muted);
+  margin-top: 2px;
+}
+
+.lb-row.rank-1 .lb-time-sub {
+  color: var(--ink);
   opacity: 0.78;
 }
 
@@ -1293,6 +1326,18 @@ button {
   font-family: var(--font-mono);
   font-weight: 800;
   color: var(--gold);
+  margin-bottom: 4px;
+}
+
+.podium-time {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--cream);
+  background: var(--crimson-dark-card);
+  border: 1.5px solid var(--gold);
+  padding: 2px 8px;
+  border-radius: 7px;
   margin-bottom: 10px;
 }
 

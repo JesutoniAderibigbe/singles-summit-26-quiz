@@ -28,6 +28,8 @@ import { sound } from './sound.js';
 import {
   escapeHtml,
   formatPin,
+  formatResponseTime,
+  formatTotalTime,
   generatePin,
   renderAuthFallbackBanner,
   renderFlyerFooter,
@@ -898,17 +900,25 @@ function renderLiveView() {
       </div>
     `;
   } else if (g.phase === 'leaderboard') {
-    const topRows = (g.leaderboard || []).slice(0, 5).map((entry, idx) => `
+    const topRows = (g.leaderboard || []).slice(0, 5).map((entry, idx) => {
+      const roundSpeed = formatResponseTime(entry.lastResponseMs);
+      const totalSpeed = formatTotalTime(entry.totalResponseMs);
+      return `
       <div class="lb-row ${idx < 3 ? `rank-${idx + 1}` : ''}">
         <div class="lb-rank">${idx + 1}</div>
         <div class="lb-name">
           <span>${escapeHtml(entry.avatar)}</span>
           <span>${escapeHtml(entry.nickname)}</span>
+          ${roundSpeed ? `<span class="time-chip">⏱ ${roundSpeed}</span>` : ''}
           ${entry.streak >= 2 ? `<span class="streak-chip">🔥 ${entry.streak}</span>` : ''}
         </div>
-        <div class="lb-score">${entry.score}</div>
+        <div class="lb-score">
+          <div>${entry.score}</div>
+          ${totalSpeed && g.questionIndex > 0 ? `<div class="lb-time-sub">${totalSpeed} total</div>` : ''}
+        </div>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     bodyHtml = `
       <div class="panel-card wide" style="max-width:680px;text-align:center;">
@@ -921,13 +931,20 @@ function renderLiveView() {
     `;
   } else if (g.phase === 'podium') {
     const top3 = (g.leaderboard || []).slice(0, 3);
-    const podiumRows = top3.map((e, i) => `
+    const podiumRows = top3.map((e, i) => {
+      const totalSpeed = formatTotalTime(e.totalResponseMs);
+      return `
       <div class="lb-row rank-${i + 1}">
         <div class="lb-rank">${i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}</div>
-        <div class="lb-name"><span>${escapeHtml(e.avatar)}</span><span>${escapeHtml(e.nickname)}</span></div>
+        <div class="lb-name">
+          <span>${escapeHtml(e.avatar)}</span>
+          <span>${escapeHtml(e.nickname)}</span>
+          ${totalSpeed ? `<span class="time-chip">⏱ ${totalSpeed}</span>` : ''}
+        </div>
         <div class="lb-score">${e.score} pts</div>
       </div>
-    `).join('');
+    `;
+    }).join('');
 
     bodyHtml = `
       <div class="panel-card wide status-center" style="max-width:660px;">
